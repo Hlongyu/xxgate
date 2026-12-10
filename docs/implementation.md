@@ -398,3 +398,15 @@ Codex `rust-v0.166.0-alpha.6` 的启动预热使用空 `INITIAL_SUBMIT_ID`，在
 升级后用原选定账户最小 HTTP 请求验证，实际配置为 `codex_cli_rs/0.175.0 (Mac OS 27.0.0; arm64) unknown xxgate/0.1.0`。该次 HTTP 也收到 `server_is_overloaded`，网关返回 503、`retry_after_ms=334000`，仅派发一次，没有继续重试，故未进入本轮后续 WS 验证。请求 ID `45b16c2a-e766-4988-85b8-c955287b9fd8`，结果在 `v0175-smoke-result.json`。版本元数据已更新，但这次仍有过载，且现已在 HTTP/WS 两种路径观察到；不能据此宣称版本更新已解决实际限制。
 
 再次删除测试 Key 和账户、清空残留加密凭证，复核隔离数据库有效账户及凭证副本均为 0；本机服务继续运行，生产部署和配置未修改。
+
+### 2026-12-10：Codex 0.175.0 生产发布
+
+代码提交 `deb01c1` 已推送至 `origin/main`。Linux amd64 成品镜像 `local/xxgate:20261210-codex175-deb01c1` 在本机构建，Docker archive SHA-256 为 `97ff3536fcdef6f7ccb33c5538383a865bc12ae307d3ceb3456df7edd3c05f54`。178 项 Rust、31 项前端、6 项部署脚本测试以及 Clippy、fmt 检查通过；成品另通过证书检查和隔离三节点的 9 次模拟请求，覆盖 HTTP、SSE、原生 WebSocket 预热、连续轮次、路由及传输记录。
+
+生产仅执行归档校验、加载、只读预检和 `--no-build --pull never` 启动，核对架构、rootfs diff ID 与运行配置。数据库和配置备份保存在服务器 `/opt/xxgate/backups/20261210-codex175-deb01c1`；数据库备份 SHA-256 为 `bf07ae62aaa4ea0e39ea6ea4a617134ec5d4afa07d5af51d65c15c28baf53e4c`，已恢复至隔离数据库并通过新镜像的 schema 与凭证解密预检，随后移除该临时数据库。
+
+2026-12-10 12:44（Asia/Shanghai）完成双 worker 交接和稳定入口切换，21 次就绪探测全部成功；12:47 完成公网及数据保留校验并更新发布指针。当前 project 为 `xxgate-codex175-deb01c1`，`/opt/xxgate/current` 指向 `/opt/xxgate/releases/20261210-codex175-deb01c1`，使用权限 0600 的 `release.env`、`ingress.env`。稳定入口和公网返回同一新 boot ID，两个 worker 均为 serving；旧入口和 forwarding worker 保留，以维持已有连接及旧转发链。
+
+上线前后 6 个账户及其安装 ID、TLS 设置、加密凭证哈希、6 个有效 Key 及其哈希、管理员密码哈希、主密钥、集群配置、schema 21 和数据库挂载一致。既有数据卷继续使用，无 schema 迁移、历史重算或数据清理；最近 30 分钟的历史抽样为 0 条，不能据此声称完成了逐条历史核验。
+
+公网页面及 6 个账户读取后的客户端配置均为 Codex 0.175.0，UA 保留 XXGate 自身标识。通过 HTTPS 管理会话创建临时 Key，鉴权模型目录返回 10 项，公网 TLS WebSocket 握手返回 101；临时 Key 已删除、管理会话已退出。本轮上线校验未发送真实生成请求；此前真实上游仍有间歇过载，发布成功不代表该限制已解除。脱敏结果与发布记录保存在发布目录对应的 JSON 文件中。
