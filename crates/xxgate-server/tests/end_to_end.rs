@@ -266,7 +266,7 @@ async fn reset_list(State(mock): State<Mock>, headers: HeaderMap) -> Response {
         headers["user-agent"]
             .to_str()
             .unwrap()
-            .contains("codex_cli_rs/0.153.4")
+            .contains("codex_cli_rs/0.175.0")
     );
     let resets = mock.resets.lock().await;
     if resets.fail_list {
@@ -321,7 +321,7 @@ async fn upstream_models(
 ) -> Response {
     assert_eq!(
         query.get("client_version").map(String::as_str),
-        Some("0.153.4")
+        Some(xxgate_codex::CODEX_VERSION)
     );
     assert!(
         headers["authorization"]
@@ -433,6 +433,9 @@ async fn upstream(
         if tx.send(Ok::<_, Infallible>(created)).await.is_err() {
             return;
         }
+        if behavior == "turn-state-metadata" {
+            let _ = tx.send(Ok(frame(json!({"type":"response.metadata","headers":{"x-codex-turn-state":"metadata-turn-state"}})))).await;
+        }
         if behavior == "hold" || behavior == "encrypted-hold-success" {
             let permit = mock.release.acquire().await.unwrap();
             permit.forget();
@@ -494,7 +497,10 @@ async fn upstream(
             .headers_mut()
             .insert(axum::http::HeaderName::from_static(k), v.parse().unwrap());
     }
-    if observed_behavior != "turn-state-none" {
+    if !matches!(
+        observed_behavior.as_str(),
+        "turn-state-none" | "turn-state-metadata"
+    ) {
         let value = if observed_behavior == "turn-state-empty" {
             String::new()
         } else {

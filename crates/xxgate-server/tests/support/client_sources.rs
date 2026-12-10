@@ -278,7 +278,12 @@ pub(super) async fn verify(c: &Client, store: &PgStore, mock: &Mock, a: &str, b:
                 .contains("PRIVATE_")
         );
         if let Some(first) = &first_headers {
-            assert_eq!(first, headers);
+            let mut comparable = headers.clone();
+            // Client source does not change identity. The second call in the
+            // same turn additionally replays state issued by the first response.
+            let state = comparable.remove("x-codex-turn-state").unwrap();
+            assert!(state.to_str().unwrap().starts_with("server-turn-state-"));
+            assert_eq!(first, &comparable);
         } else {
             first_headers = Some(headers.clone());
         }

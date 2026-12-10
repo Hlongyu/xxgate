@@ -53,10 +53,10 @@ mod tests {
     fn rejects_invalid_or_older_versions_and_retains_last_success() {
         let mut version = None;
         assert!(!advance(&mut version, "0.99.0"));
-        assert!(advance(&mut version, "0.155.1"));
-        for candidate in ["0.154.0", "0.155.1", "invalid", "0.156.0-alpha.1"] {
+        assert!(advance(&mut version, "0.176.1"));
+        for candidate in ["0.175.0", "0.176.1", "invalid", "0.177.0-alpha.1"] {
             assert!(!advance(&mut version, candidate));
-            assert_eq!(version.as_deref(), Some("0.155.1"));
+            assert_eq!(version.as_deref(), Some("0.176.1"));
         }
     }
     #[test]

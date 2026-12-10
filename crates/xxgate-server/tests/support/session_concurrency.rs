@@ -31,9 +31,12 @@ async fn created(response: &mut reqwest::Response) {
     tokio::time::timeout(Duration::from_secs(2), async {
         let mut data = String::new();
         while !data.contains("response.created") {
-            data.push_str(&String::from_utf8_lossy(
-                &response.chunk().await.unwrap().unwrap(),
-            ));
+            let chunk = response
+                .chunk()
+                .await
+                .unwrap()
+                .unwrap_or_else(|| panic!("Stream ended before response.created: {data}"));
+            data.push_str(&String::from_utf8_lossy(&chunk));
         }
     })
     .await

@@ -133,6 +133,8 @@ pub struct UpstreamResponse {
 
 #[derive(Default)]
 pub struct Observation {
+    /// Upstream-issued state, used only within its authenticated turn scope.
+    pub turn_state: Option<http::HeaderValue>,
     /// Control-only event that can be held before exposing a response identity.
     pub recovery_preamble: bool,
     /// An explicit encrypted-content rejection without output or reported work.

@@ -1,4 +1,5 @@
-//! Bounded observation of one opaque protocol header; never use it for routing.
+//! Bounded observation and validation of an opaque protocol header.
+//! Captured client values never select accounts or become upstream state.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http::HeaderMap;
 use serde::{Deserialize, Serialize};
@@ -6,6 +7,23 @@ use serde::{Deserialize, Serialize};
 const NAME: &str = "x-codex-turn-state";
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_VALUES: usize = 8;
+
+/// Only one bounded, nonempty ASCII protocol value can be replayed. Diagnostic
+/// capture remains independent and can retain malformed/multiple observations.
+pub fn replayable_value(headers: &HeaderMap) -> Option<http::HeaderValue> {
+    let mut values = headers.get_all(NAME).iter();
+    let value = values.next()?;
+    if values.next().is_some()
+        || value.is_empty()
+        || value.as_bytes().len() > 8192
+        || value.to_str().is_err()
+    {
+        return None;
+    }
+    let mut value = value.clone();
+    value.set_sensitive(true);
+    Some(value)
+}
 
 /// An explicit observation distinguishes an absent header from an old record
 /// where no observation was made. Values remain opaque and are never decoded.
@@ -77,6 +95,23 @@ impl TurnStateHeader {
 mod tests {
     use super::*;
     use http::HeaderValue;
+
+    #[test]
+    fn replay_rejects_ambiguous_empty_binary_and_oversized_state() {
+        let mut headers = HeaderMap::new();
+        for value in [
+            HeaderValue::from_static(""),
+            HeaderValue::from_bytes(&[0xff]).unwrap(),
+            HeaderValue::from_str(&"x".repeat(8193)).unwrap(),
+        ] {
+            headers.insert(NAME, value);
+            assert!(replayable_value(&headers).is_none());
+        }
+        headers.insert(NAME, HeaderValue::from_static("opaque"));
+        assert!(replayable_value(&headers).unwrap().is_sensitive());
+        headers.append(NAME, HeaderValue::from_static("second"));
+        assert!(replayable_value(&headers).is_none());
+    }
 
     #[test]
     fn absent_empty_multiple_and_opaque_bytes_are_distinct() {

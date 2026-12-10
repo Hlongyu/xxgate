@@ -8,8 +8,8 @@ pub mod provider;
 pub mod search;
 pub mod wire;
 
-pub const CODEX_VERSION: &str = "0.153.4";
-pub const CODEX_COMMIT: &str = "3d2ee51ca2d5db578f328aa75e20aa22c0197c9a";
+pub const CODEX_VERSION: &str = xxgate_core::accounts::CODEX_PROTOCOL_VERSION;
+pub const CODEX_COMMIT: &str = "e238de1bcd1053af0d24da373a37391f5dd4df63";
 
 pub mod model_version;
 

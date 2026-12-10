@@ -50,6 +50,7 @@ pub struct Gateway {
     pub failed: AtomicU64,
     pub mutations: Mutex<()>,
     pub(crate) safety: super::safety::SafetyGuard,
+    turn_states: crate::turn_state_cache::TurnStateCache,
     refresh_locks: Mutex<HashMap<Uuid, Arc<Mutex<()>>>>,
     pub(crate) model_sync_locks: Mutex<HashMap<Uuid, Arc<Mutex<()>>>>,
     pub(crate) reset_locks: Mutex<HashMap<Uuid, Arc<Mutex<()>>>>,
@@ -155,6 +156,7 @@ impl Gateway {
             failed: AtomicU64::new(0),
             mutations: Mutex::new(()),
             safety: Default::default(),
+            turn_states: Default::default(),
             refresh_locks: Mutex::new(HashMap::new()),
             model_sync_locks: Mutex::new(HashMap::new()),
             reset_locks: Mutex::new(HashMap::new()),
@@ -311,8 +313,12 @@ impl Gateway {
                 this.failed.fetch_add(1, Ordering::Relaxed);
                 if stream && !execution.terminal_delivered && !tx.is_closed() { let _ = tokio::time::timeout(Duration::from_secs(3), tx.send(this.ingress.failure(id, error))).await; }
             } else { this.completed.fetch_add(1, Ordering::Relaxed); }
+            if let Some(delay) = error.as_ref().and_then(Error::retry_after_ms) {
+                execution.response_headers.insert("retry-after", http::HeaderValue::from_str(&delay.div_ceil(1000).to_string()).expect("numeric retry delay"));
+                execution.response_headers.insert("retry-after-ms", http::HeaderValue::from_str(&delay.to_string()).expect("numeric retry delay"));
+            }
             let completion = match error {
-                Some(error) => Completion { headers: execution.response_headers, status: if execution.raw_body.is_some() { execution.record.upstream_status.unwrap_or(error.status) } else { error.status.min(599) }, raw_body: execution.raw_body, body: json!({"error":{"type":"gateway_error","code":error.code,"message":error.client_message()},"request_id":id}) },
+                Some(error) => Completion { headers: execution.response_headers, status: if execution.raw_body.is_some() { execution.record.upstream_status.unwrap_or(error.status) } else { error.status.min(599) }, raw_body: execution.raw_body, body: json!({"error":error.client_error("gateway_error"),"request_id":id}) },
                 None => Completion { headers: execution.response_headers, status: if execution.raw_body.is_some() { execution.record.upstream_status.unwrap_or(200) } else { 200 }, raw_body: execution.raw_body, body: execution.unary.unwrap_or_else(|| json!({"id":id,"status":"completed"})) },
             };
             let _ = done_tx.send(completion);
@@ -544,6 +550,16 @@ impl Gateway {
         let mut cfg = self.settings.subscribe();
         let mut sent_attempts = 0;
         let mut transport = e.record.upstream_transport.expect("selected transport");
+        let turn_key = (request.kind == RequestKind::Responses && !request.stateless)
+            .then(|| {
+                crate::turn_state_cache::TurnStateKey::new(
+                    lease.binding.id,
+                    lease.account.version,
+                    lease.account.credential_version,
+                    &prepared.headers,
+                )
+            })
+            .flatten();
         'attempt: loop {
             // A planned retry is not an upstream attempt until dispatch checks pass.
             e.record.upstream_attempts = sent_attempts;
@@ -602,6 +618,8 @@ impl Gateway {
                 binding_id: lease.binding.id,
             });
             let response = {
+                self.turn_states
+                    .apply(turn_key.as_ref(), &mut prepared.headers);
                 let sending =
                     self.transport
                         .send_response(prepared.clone(), connection, cancel.clone());
@@ -632,6 +650,11 @@ impl Gateway {
                 }
             };
             e.record.upstream_status = Some(response.status);
+            self.turn_states.observe(
+                turn_key.as_ref(),
+                crate::turn_state::replayable_value(&response.headers),
+            );
+            let header_retry_after = crate::retry_after::from_headers(&response.headers);
             e.record.upstream_headers_ms = Some(started.elapsed().as_millis() as u64);
             tracing::debug!(request_id=%e.record.id,account_id=%lease.account.id,attempt=e.record.upstream_attempts,status=response.status,headers_ms=e.record.upstream_headers_ms,"upstream headers received");
             e.record.upstream_request_id = response
@@ -688,6 +711,7 @@ impl Gateway {
                     continue 'attempt;
                 }
                 let (error, disable) = self.provider.http_error(response.status, &body);
+                let error = error.with_retry_after_ms(header_retry_after);
                 self.observe_safety_rejection(e, &error);
                 // A WS handshake can fail while the HTTP Responses endpoint works.
                 // Authentication, quota and explicit safety rejections stay final.
@@ -789,15 +813,27 @@ impl Gateway {
                 };
                 received_response_bytes |= !chunk.is_empty();
                 decode_memory.resize(decoder.buffered_bytes() + chunk.len())?;
-                let events = decoder.push(
+                let mut events = decoder.push(
                     &chunk,
                     &mut ids,
                     self.settings.current().sse_event_limit_bytes,
                 )?;
                 // Latch safety decisions before any await or downstream delivery:
                 // cancellation must not discard an already observed rejection.
-                for event in &events {
-                    if let Some(error) = &event.observation.error {
+                for event in &mut events {
+                    self.turn_states
+                        .observe(turn_key.as_ref(), event.observation.turn_state.clone());
+                    if let Some(error) = &mut event.observation.error {
+                        *error = error.clone().with_retry_after_ms(header_retry_after);
+                        if let Some(delay) = error.retry_after_ms()
+                            && let Some(fields) = event
+                                .document
+                                .value
+                                .pointer_mut("/response/error")
+                                .and_then(Value::as_object_mut)
+                        {
+                            fields.insert("retry_after_ms".into(), json!(delay));
+                        }
                         self.observe_safety_rejection(e, error);
                     }
                 }

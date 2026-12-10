@@ -24,6 +24,8 @@ pub struct UpstreamError {
     pub reason: Option<String>,
     pub param: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original: Option<OriginalUpstreamError>,
 }
 
@@ -50,6 +52,31 @@ impl std::fmt::Debug for ClientMessage {
 }
 
 impl Error {
+    pub fn client_error(&self, kind: &str) -> serde_json::Value {
+        let mut value =
+            serde_json::json!({"type":kind,"code":self.code,"message":self.client_message()});
+        if let Some(delay) = self.retry_after_ms() {
+            value["retry_after_ms"] = delay.into();
+        }
+        value
+    }
+
+    pub fn retry_after_ms(&self) -> Option<u64> {
+        self.upstream
+            .as_ref()
+            .and_then(|facts| facts.retry_after_ms)
+    }
+
+    pub fn with_retry_after_ms(mut self, delay: Option<u64>) -> Self {
+        if let Some(delay) = delay {
+            self.upstream
+                .get_or_insert_with(Default::default)
+                .retry_after_ms
+                .get_or_insert(delay);
+        }
+        self
+    }
+
     pub fn new(status: u16, code: &str, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),

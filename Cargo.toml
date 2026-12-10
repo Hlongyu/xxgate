@@ -30,9 +30,9 @@ rand = "0.8"
 reqwest = { version = "=0.12.28", features = ["cookies", "json", "stream", "rustls-tls-native-roots"] }
 native-tls = "=0.2.14"
 os_info = "=3.14.0"
-hyper = "=1.8.1"
+hyper = "=1.13.1"
 hyper-util = "=0.1.20"
-rustls = { version = "=0.23.36", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 rust_decimal = { version = "1", features = ["serde-with-str"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

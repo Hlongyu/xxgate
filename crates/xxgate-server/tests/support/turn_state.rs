@@ -1,6 +1,37 @@
 use super::*;
 
 pub(super) async fn verify(c: &Client, mock: &Mock) {
+    // Only upstream-issued state is replayed, within one binding and explicit turn.
+    for behavior in ["normal", "turn-state-metadata"] {
+        let mut expected = std::collections::HashMap::new();
+        for turn in ["turn-a", "turn-a", "turn-b", "turn-a"] {
+            let response = c.http.post(format!("{}/v1/responses", c.base))
+                .bearer_auth(&c.key)
+                .header("session-id", format!("turn-replay-{behavior}"))
+                .header("x-codex-turn-state", "untrusted-client-state")
+                .json(&json!({"model":"mock-model","instructions":behavior,"input":"hello","stream":false,"client_metadata":{"turn_id":turn},"prompt_cache_options":{"ttl":"12h"}}))
+                .send().await.unwrap();
+            assert_eq!(response.status(), 200);
+            assert!(!response.headers().contains_key("x-codex-turn-state"));
+            response.bytes().await.unwrap();
+            let captures = mock.captures.lock().await;
+            let (headers, body) = captures.last().unwrap();
+            assert_eq!(
+                headers
+                    .get("x-codex-turn-state")
+                    .map(|v| v.to_str().unwrap()),
+                expected.get(turn).map(String::as_str)
+            );
+            assert_eq!(body["prompt_cache_options"], json!({"ttl":"12h"}));
+            expected.entry(turn).or_insert_with(|| {
+                if behavior == "normal" {
+                    format!("server-turn-state-{}", mock.calls.load(Ordering::SeqCst))
+                } else {
+                    "metadata-turn-state".into()
+                }
+            });
+        }
+    }
     for stream in [true, false] {
         for behavior in [
             "normal",

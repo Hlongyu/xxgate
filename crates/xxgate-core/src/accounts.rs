@@ -3,6 +3,11 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Public Codex protocol revision supported by this gateway's adapter.
+pub const CODEX_PROTOCOL_VERSION: &str = "0.175.0";
+const LEGACY_PROFILE_VERSION: &str = "0.153.4";
+const GATEWAY_USER_AGENT: &str = concat!("xxgate/", env!("CARGO_PKG_VERSION"));
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DisableReason {
@@ -14,6 +19,7 @@ pub enum DisableReason {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "StoredClientProfile")]
 pub struct ClientProfile {
     pub installation_id: Uuid,
     pub codex_version: String,
@@ -21,14 +27,65 @@ pub struct ClientProfile {
     pub tls_backend: String,
 }
 
+#[derive(Deserialize)]
+struct StoredClientProfile {
+    installation_id: Uuid,
+    codex_version: String,
+    user_agent: String,
+    tls_backend: String,
+}
+
+impl From<StoredClientProfile> for ClientProfile {
+    fn from(stored: StoredClientProfile) -> Self {
+        let mut profile = Self {
+            installation_id: stored.installation_id,
+            codex_version: stored.codex_version,
+            user_agent: stored.user_agent,
+            tls_backend: stored.tls_backend,
+        };
+        // Upgrade the former built-in profile when loading existing accounts.
+        // Preserve installation identity, TLS choice and custom UA text.
+        if profile.codex_version == LEGACY_PROFILE_VERSION {
+            let old_prefix = format!("codex_cli_rs/{LEGACY_PROFILE_VERSION}");
+            if profile.user_agent == old_prefix
+                || profile.user_agent.starts_with(&format!("{old_prefix} "))
+            {
+                profile.user_agent = profile.user_agent.replacen(
+                    &old_prefix,
+                    &format!("codex_cli_rs/{CODEX_PROTOCOL_VERSION}"),
+                    1,
+                );
+            }
+            profile.codex_version = CODEX_PROTOCOL_VERSION.into();
+        }
+        profile.user_agent = profile.outbound_user_agent();
+        profile
+    }
+}
+
+impl ClientProfile {
+    /// Protocol compatibility metadata must still identify the gateway itself.
+    pub fn outbound_user_agent(&self) -> String {
+        if self
+            .user_agent
+            .split_ascii_whitespace()
+            .any(|part| part == GATEWAY_USER_AGENT)
+        {
+            self.user_agent.clone()
+        } else {
+            format!("{} {GATEWAY_USER_AGENT}", self.user_agent)
+        }
+    }
+}
+
 impl Default for ClientProfile {
     fn default() -> Self {
         let os = os_info::get();
         Self {
             installation_id: Uuid::new_v4(),
-            codex_version: "0.153.4".into(),
+            codex_version: CODEX_PROTOCOL_VERSION.into(),
             user_agent: format!(
-                "codex_cli_rs/0.153.4 ({} {}; {}) unknown",
+                "codex_cli_rs/{CODEX_PROTOCOL_VERSION} ({} {}; {}) unknown {GATEWAY_USER_AGENT}",
                 os.os_type(),
                 os.version(),
                 os.architecture().unwrap_or("unknown")
@@ -138,8 +195,10 @@ impl Account {
         if !["native", "rustls"].contains(&self.profile.tls_backend.as_str()) {
             return Err(Error::invalid("Unsupported TLS backend"));
         }
-        if self.profile.codex_version != "0.153.4" {
-            return Err(Error::invalid("The supported Codex baseline is 0.153.4"));
+        if self.profile.codex_version != CODEX_PROTOCOL_VERSION {
+            return Err(Error::invalid(format!(
+                "The supported Codex protocol baseline is {CODEX_PROTOCOL_VERSION}"
+            )));
         }
         http::HeaderValue::from_str(&self.profile.user_agent)
             .map_err(|_| Error::invalid("Invalid User-Agent"))?;
@@ -187,4 +246,65 @@ pub struct SubscriptionSnapshot {
     pub will_renew: Option<bool>,
     pub last_checked_at: DateTime<Utc>,
     pub source: String,
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_profiles_upgrade_without_rotating_identity_and_roundtrip_stably() {
+        let installation = Uuid::new_v4();
+        let profile: ClientProfile = serde_json::from_value(json!({
+            "installation_id":installation,"codex_version":"0.153.4",
+            "user_agent":"codex_cli_rs/0.153.4 (Linux 6.1; x86_64) unknown",
+            "tls_backend":"rustls"
+        }))
+        .unwrap();
+        assert_eq!(profile.installation_id, installation);
+        assert_eq!(profile.tls_backend, "rustls");
+        assert_eq!(profile.codex_version, CODEX_PROTOCOL_VERSION);
+        assert!(
+            profile
+                .user_agent
+                .starts_with("codex_cli_rs/0.175.0 (Linux 6.1; x86_64) unknown")
+        );
+        assert!(profile.user_agent.ends_with(GATEWAY_USER_AGENT));
+        let reloaded: ClientProfile =
+            serde_json::from_value(serde_json::to_value(&profile).unwrap()).unwrap();
+        assert_eq!(reloaded.user_agent, profile.user_agent);
+        assert_eq!(reloaded.installation_id, installation);
+    }
+
+    #[test]
+    fn custom_agents_remain_identifiable_and_other_versions_are_not_rewritten() {
+        for version in ["0.153.4", "0.176.0"] {
+            let profile: ClientProfile = serde_json::from_value(json!({
+                "installation_id":Uuid::new_v4(),"codex_version":version,
+                "user_agent":"my-client/1.2","tls_backend":"native"
+            }))
+            .unwrap();
+            assert_eq!(
+                profile.user_agent,
+                format!("my-client/1.2 {GATEWAY_USER_AGENT}")
+            );
+            assert_eq!(
+                profile.codex_version,
+                if version == "0.153.4" {
+                    CODEX_PROTOCOL_VERSION
+                } else {
+                    version
+                }
+            );
+        }
+        let profile = ClientProfile {
+            user_agent: "custom/3".into(),
+            ..ClientProfile::default()
+        };
+        assert_eq!(
+            profile.outbound_user_agent(),
+            format!("custom/3 {GATEWAY_USER_AGENT}")
+        );
+    }
 }

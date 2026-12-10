@@ -9,7 +9,7 @@
 - Rust 网关，首版面向单机、数百个 ChatGPT 账户、上百路并发。
 - 通过 OAuth 托管账户，网关管理凭证及其正常刷新。
 - 接入方可以是 Codex、sub2api 或其他提供 Codex 协议身份的客户端。
-- 身份契约以 Codex `0.153.4` 为基线，不识别或管理中间代理的真实用户，不推断代理是否修改过身份。
+- 身份契约以 Codex `0.175.0` 为当前兼容基线（首版为 `0.153.4`），不识别或管理中间代理的真实用户，不推断代理是否修改过身份。
 - sub2api `0.2.1` 是已知接入场景，不构成独立身份或用户管理契约。
 - 仅管理员登录；对外签发 `sk-` 格式的网关 Key。
 - 当前只考虑 Responses 协议的 HTTP/SSE 请求，不使用 WebSocket。
@@ -158,7 +158,7 @@ Key 命名空间 + 客户端 session_id
 
 映射按类型和关系维护，不能每个字段分别随机生成。根会话中需要相等的标识保持相等，父线程引用指向新代次对应线程，工具调用与结果保持配对。
 
-安装标识和认证身份采用目标账户的客户端配置。按 2026-09-18 用户明确选择，所有客户端传入的 `x-codex-turn-state` 继续丢弃，仅在请求详情采集原值，不向上游转发、不跨请求复用、不生成替代值。上游每次响应的该字段也独立记录；普通 Responses 不向客户端回传，Compact 保留既有回传逻辑。该观察不改变调度、恢复或生成行为，也不对模型质量作推断。
+安装标识和认证身份采用目标账户的客户端配置。按 2026-09-18 用户明确选择，所有客户端传入的 `x-codex-turn-state` 继续丢弃，仅在请求详情采集原值，不直接向上游转发、不生成替代值。2026-12-10 起，另按文末的新规则复用上游返回的状态，不复用客户端原值。上游每次响应的该字段也独立记录；普通 Responses 不向客户端回传，Compact 保留既有回传逻辑。该观察不改变调度、恢复或生成行为，也不对模型质量作推断。
 
 ### 消息、工具与上游对象引用
 
@@ -350,7 +350,7 @@ Codex 出站传输对齐 `0.153.4` 的选定基线。该版本 HTTP 客户端直
 
 ## 14. 源码依据
 
-Codex 基线：`rust-v0.153.4`，本地核实提交为 `3d2ee51ca2d5db578f328aa75e20aa22c0197c9a`。
+首版源码依据为 `rust-v0.153.4`（`3d2ee51ca2d5db578f328aa75e20aa22c0197c9a`），以下链接保留历史设计依据。当前兼容基线为 `rust-v0.175.0`（`e238de1bcd1053af0d24da373a37391f5dd4df63`），本轮更新依据见[该版本源码](https://github.com/openai/codex/tree/rust-v0.175.0/codex-rs)。
 
 - [HTTP 客户端依赖](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/http-client/Cargo.toml) 与 [Cargo.lock](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/Cargo.lock)。
 - [UA 与默认请求头构造](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/login/src/auth/default_client.rs#L164)。
@@ -366,3 +366,12 @@ Codex 基线：`rust-v0.153.4`，本地核实提交为 `3d2ee51ca2d5db578f328aa7
 - [可选宿主 attestation 接口](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/core/src/attestation.rs#L20)。
 
 2026-09-18 Turn State 观察：作为用户明确要求的协议头采集例外，入站值存入请求明细的 client_turn_state，上游值存入各 upstream_attempt_headers 事件的 turn_state。每次保留最多 8 个值及总计 64 KiB 原始字节，显示长度、编码、截断/省略情况；缺失值与未采集分开。普通运行日志中的诊断保持不含该值，列表使用既有精简字段；详情按需读取并进行 HTML 转义。
+
+
+## 2026-12-10：Responses 协议兼容更新
+
+公开协议核对版本为 Codex `rust-v0.175.0`。原 0.153.4 账户 profile 加载时升级到 0.175.0，不轮换安装标识或 TLS 配置；出站 UA 保留 XXGate 自身标识。版本字符串不能代替协议实现验证或用于判断风控已解除。Responses 新增 `prompt_cache_options` 透传，Compact 保持独立白名单。
+
+Turn State 从单纯观察扩展为受限的上游状态复用：只接受上游 HTTP 响应或 `response.metadata` 中的单个有效 ASCII 状态，首值保持不变。缓存键包含绑定 UUID、账户配置版本、凭证版本、映射后的线程和轮次；没有明确轮次就不复用。最多 256 项、单值最多 8 KiB、30 分钟过期，仅驻留进程内存，不持久化、不跨 worker 同步。原有诊断采集和普通 Responses 不回传状态头的策略保留。
+
+容量、过载和限流使用结构化错误码分类，保留上游重试等待信息。等待信息仅为调用方提供建议，不增加生成请求的重试次数，不绕过安全拒绝或账户权限。历史诊断 JSON 缺少新增可选字段 `retry_after_ms` 时正常读取，无数据库迁移。

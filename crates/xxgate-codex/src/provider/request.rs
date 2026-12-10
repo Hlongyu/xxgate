@@ -83,7 +83,7 @@ pub(crate) fn auth_headers(a: &Account, c: &Credentials) -> Result<HeaderMap> {
         ("authorization", format!("Bearer {}", c.access_token)),
         ("chatgpt-account-id", a.upstream_account_id.clone()),
         ("originator", "codex_cli_rs".into()),
-        ("user-agent", a.profile.user_agent.clone()),
+        ("user-agent", a.profile.outbound_user_agent()),
     ] {
         let mut value =
             HeaderValue::from_str(&value).map_err(|_| Error::invalid("Invalid account header"))?;
@@ -175,6 +175,7 @@ fn prepare_source(
         "temperature",
         "top_p",
         "truncation",
+        "prompt_cache_options",
         "access_programs",
     ] {
         if let Some(value) = source.as_object_mut().and_then(|s| s.remove(key)) {
@@ -390,7 +391,9 @@ fn normalized_headers_source(
         headers.insert(
             http::header::HeaderName::from_bytes(canonical.as_bytes())
                 .map_err(|_| Error::invalid("Invalid header name"))?,
-            HeaderValue::from_str(&mapped)
+            // http 1.6 restricts from_str to ASCII. JSON metadata may contain
+            // valid UTF-8 after unescaping; retain its validated header bytes.
+            HeaderValue::from_bytes(mapped.as_bytes())
                 .map_err(|_| Error::invalid("Invalid normalized header"))?,
         );
     }
@@ -475,7 +478,7 @@ fn normalized_headers_source(
             }
             headers.insert(
                 "x-codex-turn-metadata",
-                HeaderValue::from_str(&projected.to_string())
+                HeaderValue::from_bytes(projected.to_string().as_bytes())
                     .map_err(|_| Error::invalid("Invalid turn metadata"))?,
             );
         } else {
@@ -491,7 +494,7 @@ fn insert_missing_header(headers: &mut HeaderMap, name: &'static str, value: &st
     if !headers.contains_key(name) {
         headers.insert(
             name,
-            HeaderValue::from_str(value)
+            HeaderValue::from_bytes(value.as_bytes())
                 .map_err(|_| Error::invalid("Invalid normalized header"))?,
         );
     }
@@ -528,6 +531,56 @@ mod memory_tests {
             vec![],
         );
         (a, c, m, ids)
+    }
+
+    #[test]
+    fn loaded_legacy_profile_uses_current_protocol_version_and_gateway_identity_on_wire() {
+        let (mut account, credentials, model, mut ids) = fixture();
+        let installation = account.profile.installation_id;
+        account.profile = serde_json::from_value(json!({
+            "installation_id":installation,"codex_version":"0.153.4",
+            "user_agent":"codex_cli_rs/0.153.4 (Linux 6.1; x86_64) unknown",
+            "tls_backend":"rustls"
+        }))
+        .unwrap();
+        let request = crate::ingress::ResponsesIngress
+            .parse(&HeaderMap::new(), json!({"model":"test","input":[]}))
+            .unwrap();
+        let prepared = prepare(&request, &model, &account, &credentials, &mut ids).unwrap();
+        let agent = prepared.headers["user-agent"].to_str().unwrap();
+        assert!(agent.starts_with("codex_cli_rs/0.175.0 "));
+        assert!(agent.contains("xxgate/"));
+        assert!(!agent.contains("0.153.4"));
+        assert_eq!(account.profile.installation_id, installation);
+    }
+
+    #[test]
+    fn prompt_cache_options_survive_all_response_transports() {
+        let (a, c, m, mut ids) = fixture();
+        for options in [
+            json!({"ttl":"30m"}),
+            json!({"ttl":"12h","future_option":true}),
+        ] {
+            let mut body = json!({"model":"test","input":[],"prompt_cache_options":options});
+            let mut request =
+                crate::ingress::parse(&HeaderMap::new(), body.clone(), RequestKind::Responses)
+                    .unwrap();
+            let prepared = prepare_consuming(&mut request, &m, &a, &c, &mut ids, 1024).unwrap();
+            let encoded: Value = serde_json::from_slice(&prepared.body).unwrap();
+            assert_eq!(encoded["prompt_cache_options"], options);
+            assert!(
+                !encoded
+                    .as_object()
+                    .unwrap()
+                    .contains_key("prompt_cache_key")
+            );
+            body["type"] = json!("response.create");
+            let mut request =
+                crate::ingress::parse_websocket(&HeaderMap::new(), body, Uuid::new_v4()).unwrap();
+            let prepared = prepare_consuming(&mut request, &m, &a, &c, &mut ids, 1024).unwrap();
+            let encoded: Value = serde_json::from_slice(&prepared.body).unwrap();
+            assert_eq!(encoded["prompt_cache_options"], options);
+        }
     }
 
     #[test]

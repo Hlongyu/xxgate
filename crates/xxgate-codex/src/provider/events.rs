@@ -87,6 +87,20 @@ impl ProviderDecoder for CodexDecoder {
                     && value.get("delta").is_none(),
                 ..Default::default()
             };
+            if kind == "response.metadata" {
+                let mut headers = http::HeaderMap::new();
+                if let Some(object) = value.get("headers").and_then(Value::as_object) {
+                    for (name, value) in object {
+                        if name.eq_ignore_ascii_case("x-codex-turn-state")
+                            && let Some(value) = value.as_str()
+                            && let Ok(value) = http::HeaderValue::from_str(value)
+                        {
+                            headers.append("x-codex-turn-state", value);
+                        }
+                    }
+                }
+                observation.turn_state = xxgate_core::turn_state::replayable_value(&headers);
+            }
             if matches!(kind.as_str(), "response.failed" | "error") {
                 let body = value.get("response").unwrap_or(&value);
                 if no_reported_work(body)
@@ -188,7 +202,7 @@ impl ProviderDecoder for CodexDecoder {
                     }
                     if let Some(response) = value.get_mut("response").and_then(Value::as_object_mut)
                     {
-                        response.insert("error".into(),json!({"type":"upstream_error","code":error.code,"message":error.client_message()}));
+                        response.insert("error".into(), error.client_error("upstream_error"));
                     }
                 }
             }

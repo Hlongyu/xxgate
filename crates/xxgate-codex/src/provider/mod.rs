@@ -285,6 +285,41 @@ fn classify_parsed_error(
             Some(DisableReason::QuotaExhausted),
         );
     }
+    let classified = match code {
+        "server_error"
+            if parsed.and_then(upstream_message)
+                == Some("Our servers are currently overloaded. Please try again later.") =>
+        {
+            Some((
+                503,
+                "upstream_overloaded",
+                "The upstream servers are currently overloaded",
+            ))
+        }
+        "server_is_overloaded" => Some((
+            503,
+            "upstream_overloaded",
+            "The upstream servers are currently overloaded",
+        )),
+        "policy_capacity_unavailable" => Some((
+            503,
+            "upstream_capacity_unavailable",
+            "The upstream cannot currently provide capacity for this request",
+        )),
+        "rate_limit_exceeded" | "slow_down" => Some((
+            429,
+            "upstream_rate_limited",
+            "The upstream temporarily rate-limited this request",
+        )),
+        _ => None,
+    };
+    if let Some((status, code, message)) = classified {
+        return (
+            Error::new(status, code, message)
+                .with_client_message(parsed.and_then(upstream_message)),
+            None,
+        );
+    }
     let (code, message) = match status {
         429 => (
             "upstream_rate_limited",
@@ -349,6 +384,9 @@ fn error_facts(value: Option<&serde_json::Value>) -> Option<xxgate_core::types::
                 "token_revoked",
                 "account_deactivated",
                 "server_error",
+                "server_is_overloaded",
+                "policy_capacity_unavailable",
+                "slow_down",
                 "content_policy_violation",
                 "content_policy_error",
                 "content_filter",
@@ -399,6 +437,8 @@ fn error_facts(value: Option<&serde_json::Value>) -> Option<xxgate_core::types::
         });
     let reason = if let Some(reason) = content_policy_reason(value) {
         Some(reason)
+    } else if code == Some("policy_capacity_unavailable") {
+        Some("upstream_capacity_unavailable")
     } else if message == "Our servers are currently overloaded. Please try again later." {
         Some("upstream_overloaded")
     } else if code == Some("invalid_encrypted_content")
@@ -413,25 +453,95 @@ fn error_facts(value: Option<&serde_json::Value>) -> Option<xxgate_core::types::
         match code {
             Some("invalid_encrypted_content") => Some("invalid_encrypted_content"),
             Some("context_length_exceeded") => Some("context_length_exceeded"),
-            Some("rate_limit_exceeded") => Some("rate_limit_exceeded"),
+            Some("rate_limit_exceeded" | "slow_down") => Some("rate_limit_exceeded"),
+            Some("server_is_overloaded") => Some("upstream_overloaded"),
             _ => None,
         }
     };
-    if code.is_none() && reason.is_none() && param.is_none() {
+    let retry_after_ms = retry_advice(value);
+    if code.is_none() && reason.is_none() && param.is_none() && retry_after_ms.is_none() {
         return None;
     }
     Some(xxgate_core::types::UpstreamError {
         code: code.map(str::to_owned),
         reason: reason.map(str::to_owned),
         param: param.map(str::to_owned),
+        retry_after_ms,
         original: None,
     })
+}
+
+fn retry_advice(value: &serde_json::Value) -> Option<u64> {
+    for headers in [value.pointer("/error/headers"), value.get("headers")]
+        .into_iter()
+        .flatten()
+    {
+        let Some(object) = headers.as_object() else {
+            continue;
+        };
+        let header = |name: &str| {
+            let mut values = object
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+            let (_, value) = values.next()?;
+            if values.next().is_some() {
+                return None;
+            }
+            value.as_str()
+        };
+        if let Some(delay) =
+            xxgate_core::retry_after::from_values(header("retry-after-ms"), header("retry-after"))
+        {
+            return Some(delay);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn capacity_and_rate_limits_preserve_structured_retry_advice_without_disabling() {
+        for (code, expected_status, expected_code, reason) in [
+            (
+                "server_is_overloaded",
+                503,
+                "upstream_overloaded",
+                "upstream_overloaded",
+            ),
+            (
+                "policy_capacity_unavailable",
+                503,
+                "upstream_capacity_unavailable",
+                "upstream_capacity_unavailable",
+            ),
+            (
+                "slow_down",
+                429,
+                "upstream_rate_limited",
+                "rate_limit_exceeded",
+            ),
+        ] {
+            let body = json!({"error":{"code":code,"message":"PRIVATE_CAPACITY_DETAIL","headers":{"Retry-After":"1.5"}},"headers":{"retry-after":"9"}});
+            for status in [429, 503, 502] {
+                let (error, disable) = classify_error(status, &serde_json::to_vec(&body).unwrap());
+                assert_eq!(
+                    (error.status, error.code.as_str()),
+                    (expected_status, expected_code)
+                );
+                assert!(disable.is_none());
+                assert_eq!(error.retry_after_ms(), Some(1500));
+                assert_eq!(
+                    error.upstream.as_ref().unwrap().reason.as_deref(),
+                    Some(reason)
+                );
+                assert!(!format!("{error:?}").contains("PRIVATE_"));
+            }
+        }
+    }
 
     #[test]
     fn policy_rejections_are_non_transient_and_safe_to_persist() {

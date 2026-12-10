@@ -50,12 +50,18 @@ struct Signature {
 
 impl Signature {
     fn new(request: &PreparedRequest) -> Self {
-        // Per-turn metadata travels in each create event. All other handshake
-        // headers must match, including credentials, identity and client profile.
+        // Per-turn metadata travels in each create event. Sticky state is only
+        // needed on a new handshake; learning it must not discard a live socket.
+        // Credentials, identity and client profile must still match.
         let mut headers: Vec<_> = request
             .headers
             .iter()
-            .filter(|(name, _)| name.as_str() != "x-codex-turn-metadata")
+            .filter(|(name, _)| {
+                !matches!(
+                    name.as_str(),
+                    "x-codex-turn-metadata" | "x-codex-turn-state"
+                )
+            })
             .map(|(name, value)| (name.as_str(), value.as_bytes()))
             .collect();
         headers.sort_unstable();

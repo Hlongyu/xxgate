@@ -119,17 +119,17 @@ mod tests {
         let credentials: Credentials =
             serde_json::from_value(serde_json::json!({"access_token":"test","expires_at":null}))
                 .unwrap();
-        let request = request_with_version(&account, &credentials, "0.155.1").unwrap();
-        assert!(request.url.ends_with("/models?client_version=0.155.1"));
-        assert_eq!(request.headers["version"], "0.155.1");
+        let request = request_with_version(&account, &credentials, "0.176.1").unwrap();
+        assert!(request.url.ends_with("/models?client_version=0.176.1"));
+        assert_eq!(request.headers["version"], "0.176.1");
         assert!(
             request.headers["user-agent"]
                 .to_str()
                 .unwrap()
-                .starts_with("codex_cli_rs/0.155.1 ")
+                .starts_with("codex_cli_rs/0.176.1 ")
         );
         assert_eq!(request.headers["chatgpt-account-id"], "account-id");
-        assert_eq!(account.profile.codex_version, "0.153.4");
+        assert_eq!(account.profile.codex_version, crate::CODEX_VERSION);
     }
     #[test]
     fn preserves_complete_upstream_capabilities() {

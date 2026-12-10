@@ -56,6 +56,17 @@ impl HttpTransport {
             .pool_idle_timeout(std::time::Duration::from_secs(90))
             .cookie_store(request.account_id.is_some())
             .connector_layer(LiveConnectLayer(self.settings.clone()));
+        // Explicit local development/test endpoints must not traverse a host's
+        // system proxy, which may strip WebSocket hop-by-hop headers.
+        let loopback = match url.host() {
+            Some(url::Host::Ipv4(address)) => address.is_loopback(),
+            Some(url::Host::Ipv6(address)) => address.is_loopback(),
+            Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+            None => false,
+        };
+        if self.allow_http && url.scheme() == "http" && loopback {
+            builder = builder.no_proxy();
+        }
         if request.tls_backend == "rustls" {
             builder = builder.use_rustls_tls();
         }

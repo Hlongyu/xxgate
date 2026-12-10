@@ -363,3 +363,38 @@ Codex `rust-v0.166.0-alpha.6` 的启动预热使用空 `INITIAL_SUBMIT_ID`，在
 镜像 `local/xxgate:20261118-request-tier-fa1d4bf` 在本机构建，Docker archive SHA-256 为 `8c9d96e84ae91f347d371c97b2ec345f2646e35bc35f4aad543e4932105bb98e`。2026-11-18 12:52（Asia/Shanghai）通过预检、worker 交接和 Nginx 切流，73 次就绪探测无失败。按用户要求没有备份；保留 schema 21、原数据卷、6 个账户、5 个有效 Key、原 Key 哈希、凭证和现有模型价格，抽样旧请求计价 JSON 的哈希保持一致。
 
 公网 gpt-5.6-sol 的 SSE 和原生 WebSocket 请求成功，返回档位为 default，计费档位均为 ultrafast。该模型尚未设置 Ultrafast 倍率，两次均正确记录 unpriced_ultrafast、金额为空，未推定倍率或标准价。临时验证 Key 已删除，管理员验证会话已退出。当前 project 为 `xxgate-request-tier-fa1d4bf`，`/opt/xxgate/current` 指向 `/opt/xxgate/releases/20261118-request-tier-fa1d4bf`，使用 `release.env`、`ingress.env`；旧转发链保留以服务已有连接。
+
+
+## 2026-12-10：Codex Responses 兼容功能与依赖更新
+
+核对公开 Codex 0.175.0 Responses 协议，新增 `prompt_cache_options` HTTP/原生 WS 透传；补齐结构化过载、容量不足、slow_down 分类和毫秒级重试等待建议。普通生成仍不因等待建议自动重试。Turn State 仅复用上游首个有效值，按绑定、配置/凭证版本、线程、轮次隔离，缓存有界且仅在内存保存。学习到状态后不重建有效 WS 连接。原账户客户端身份配置不改写，无 schema 迁移。
+
+依赖锁文件更新 130 个包名对应的版本集合，Hyper 为 1.13.1、Rustls 为 0.23.48，Reqwest 维持 0.12.28。适配 http 1.6 的 ASCII 字符串构造限制，使用字节构造保留合法 UTF-8 JSON 元数据，继续拒绝无效头字节。本地显式允许的 HTTP 回环端点直连，避免主机系统代理改写 Upgrade；生产 HTTPS 代理配置不变。
+
+验证：使用本机 PostgreSQL 16 临时实例运行 `python3 scripts/test.py`，全工作区含 ignored 用例共 175 项通过、0 失败、0 忽略，覆盖集群、交接、端到端、原生 WebSocket 及传输测试；`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all --check`、错误中心 JS 语法检查及 `git diff --check` 均通过。未调用真实 OAuth 账户生成接口，未构建或部署生产发布镜像，尚不能据此判定实际账户限制已解除。
+
+
+### 2026-12-10：本机部署与单凭证实测
+
+当前代码以 macOS arm64 原生二进制运行在 `http://127.0.0.1:8797`，使用隔离数据库 `xxgate_compat_20261210`，保留原本地数据库。运行目录为 `.xxgate/local-compat-20261210`，其中 `start.py` 可重新启动，环境配置权限 0600。二进制 SHA-256 为 `85a6436ecd8fe38aa2e09186a1e8fe010dfa58ed768a76450bd327e6a492e0b4`。
+
+经用户授权，从 linode-seattle 当前服务只读选取一个已启用账户，在服务器内解密后经 SSH 仅传递 access token；没有复制 refresh token、生产主密钥，没有刷新生产凭证或修改生产配置。模型目录查询成功。使用同一账户的 `gpt-6-luna` 进行三个实际上游测试：
+
+- 携带 `prompt_cache_options` 的 HTTP 请求返回 400：`prompt_cache_options is not supported on this model`，请求 `e60358cf-809c-460d-a571-54bf97e172f1`。该字段不能假设所有模型都支持。
+- 去掉可选缓存参数的最小 HTTP 请求返回 200、输出 `OK`，耗时 8.596 秒，输入 11、输出 5 Token，仅派发一次；请求 `c5b75aff-faf9-4719-bead-6138c593a06f`。
+- WebSocket 路径握手成功后收到上游 `server_is_overloaded` / `service_unavailable_error`，网关返回 503 `upstream_overloaded`，正确保留 `retry_after_ms=357000`；仅派发一次，没有重试。请求 `76abbc29-d13a-4ca1-a5e4-2077f5777b1f`。
+
+本次在本机复现了 WS 业务过载，同时 HTTP 可用；这不能单独证明服务端容量、路由策略或风控中的哪项是根因，也不能代表生产 Linux 及其出口环境。测试完毕删除临时账户和 Key，并将隔离数据库中测试账户残留的加密凭证列清空；复核有效账户数和残留凭证数均为 0。本机服务继续运行，健康与就绪检查正常；脱敏测试结果保存在运行目录 `smoke-result.json`。
+
+
+### 2026-12-10：固定间隔采样与传输版本更新
+
+按用户要求，同一账户、模型、会话及轮次，三次 WebSocket 请求在上一次返回后固定等待 15 秒；期间保留 0.153.4 配置不变。响应时间（Asia/Shanghai）与结果分别为 11:03:33 HTTP 200 / `OK`、11:04:00 网关 503 / `server_is_overloaded` / 建议等待 331 秒、11:04:26 HTTP 200 / `OK`。均只派发一次。最后一次在 503 返回后 15 秒发起并成功，说明该样本不要求等满 331 秒才能恢复；只有一次带有效等待值，无法验证是否按时间连续递减。结果在运行目录 `retry-countdown-result.json`。
+
+随后将 Codex 兼容基线和提交常量更新为 0.175.0 / `e238de1bcd1053af0d24da373a37391f5dd4df63`；新建账户、旧 0.153.4 配置的读取升级、默认推理 UA、Search Version、模型目录回退版本和页脚对齐。保留安装 ID、TLS 选择与自定义 UA 文本，出站始终包含 `xxgate/0.1.0` 自身标识。无需 schema 迁移；已有配置在读取时规范化，之后正常保存时写回。
+
+178 项 Rust 测试、31 项前端测试、全目标 Clippy 禁止警告、fmt、JS 语法与 diff 检查通过；新增旧配置往返、保留身份、实际出站版本与网关标识测试。本机服务已替换为新二进制，SHA-256 为 `c468d9ed10c6b5c453efa1143e1048648ec68c922f88abade3f432197c46a135`，健康/就绪及新版前端检查正常。
+
+升级后用原选定账户最小 HTTP 请求验证，实际配置为 `codex_cli_rs/0.175.0 (Mac OS 27.0.0; arm64) unknown xxgate/0.1.0`。该次 HTTP 也收到 `server_is_overloaded`，网关返回 503、`retry_after_ms=334000`，仅派发一次，没有继续重试，故未进入本轮后续 WS 验证。请求 ID `45b16c2a-e766-4988-85b8-c955287b9fd8`，结果在 `v0175-smoke-result.json`。版本元数据已更新，但这次仍有过载，且现已在 HTTP/WS 两种路径观察到；不能据此宣称版本更新已解决实际限制。
+
+再次删除测试 Key 和账户、清空残留加密凭证，复核隔离数据库有效账户及凭证副本均为 0；本机服务继续运行，生产部署和配置未修改。

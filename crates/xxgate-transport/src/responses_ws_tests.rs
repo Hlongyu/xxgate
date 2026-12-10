@@ -33,10 +33,6 @@ impl Drop for Server {
 }
 
 impl Server {
-    #[expect(
-        clippy::result_large_err,
-        reason = "The tungstenite handshake callback requires this error type"
-    )]
     async fn new() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/responses", listener.local_addr().unwrap());
@@ -188,6 +184,10 @@ async fn reuses_socket_with_incremental_input_and_per_turn_metadata() {
         "x-codex-turn-metadata",
         HeaderValue::from_static("{\"turn_id\":\"two\"}"),
     );
+    request.headers.insert(
+        "x-codex-turn-state",
+        HeaderValue::from_static("upstream-issued-state"),
+    );
     request.body = Bytes::from(json!({"model":"test","stream":true,"store":false,"input":[{"role":"user","content":"first"},mock_output(),{"role":"user","content":"next"}]}).to_string());
     let response = transport
         .send_response(request, Some(key), CancellationToken::new())
@@ -229,7 +229,7 @@ async fn preserves_utf8_turn_metadata_on_new_and_reused_sockets() {
         let mut request = server.request();
         request.headers.insert(
             "x-codex-turn-metadata",
-            HeaderValue::from_str(&metadata).unwrap(),
+            HeaderValue::from_bytes(metadata.as_bytes()).unwrap(),
         );
         run(&transport, request, key.clone()).await;
         expected.push(metadata);

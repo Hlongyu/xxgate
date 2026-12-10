@@ -206,6 +206,7 @@ fn parse_with_transport(
             "include",
             "service_tier",
             "prompt_cache_key",
+            "prompt_cache_options",
             "text",
             "client_metadata",
             "max_output_tokens",
@@ -369,7 +370,7 @@ impl IngressAdapter for ResponsesIngress {
         Bytes::from(format!(": xxgate.queue_heartbeat request_id={id}\n\n"))
     }
     fn failure(&self, id: Uuid, error: &Error) -> Bytes {
-        wire::frame(&json!({"type":"response.failed","response":{"id":format!("resp_{}",id.simple()),"object":"response","status":"failed","error":{"type":"gateway_error","code":error.code,"message":error.client_message()},"usage":null,"output":[]}})).unwrap_or_default()
+        wire::frame(&json!({"type":"response.failed","response":{"id":format!("resp_{}",id.simple()),"object":"response","status":"failed","error":error.client_error("gateway_error"),"usage":null,"output":[]}})).unwrap_or_default()
     }
     fn unary_response(&self, doc: &ProtocolDocument) -> Option<Value> {
         doc.value.get("response").cloned()

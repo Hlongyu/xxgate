@@ -14,7 +14,7 @@ pub(super) async fn upstream_search(
     assert_eq!(headers["authorization"], "Bearer PRIVATE_ACCESS_TOKEN_A");
     assert_eq!(headers["chatgpt-account-id"], "mock-account-A");
     assert_eq!(headers["accept"], "application/json");
-    assert_eq!(headers["version"], "0.153.4");
+    assert_eq!(headers["version"], xxgate_codex::CODEX_VERSION);
     mock.search
         .lock()
         .await
