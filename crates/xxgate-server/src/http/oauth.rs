@@ -235,6 +235,7 @@ pub(super) async fn save_credentials(
             access_kind: "codex_oauth".into(),
             enabled: false,
             codex_only: false,
+            passthrough_mode: false,
             responses_websocket_enabled: false,
             use_extra_credits: false,
             disable_reason: Some(DisableReason::AdminDisabled),

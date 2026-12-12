@@ -150,6 +150,38 @@ fn prepare_source(
     mut source: Value,
     body_bytes: usize,
 ) -> Result<PreparedRequest> {
+    if a.passthrough_mode {
+        let mut headers = auth_headers(a, c)?;
+        headers.insert("content-type", HeaderValue::from_static("application/json"));
+        headers.insert(
+            "accept",
+            if r.kind == RequestKind::Compact {
+                HeaderValue::from_static("application/json")
+            } else {
+                HeaderValue::from_static("text/event-stream")
+            },
+        );
+        let mut encoded = Vec::with_capacity(body_bytes.saturating_add(1024));
+        serde_json::to_writer(&mut encoded, &source)
+            .map_err(|_| Error::invalid("Invalid request body"))?;
+        return Ok(PreparedRequest {
+            method: Method::POST,
+            url: format!(
+                "{}/responses{}",
+                a.upstream_base_url.trim_end_matches('/'),
+                if r.kind == RequestKind::Compact {
+                    "/compact"
+                } else {
+                    ""
+                }
+            ),
+            headers,
+            body: Bytes::from(encoded.into_boxed_slice()),
+            account_id: Some(a.id),
+            profile_version: a.version,
+            tls_backend: a.profile.tls_backend.clone(),
+        });
+    }
     let (mut headers, client_meta) = normalized_headers_source(r, a, c, ids, &source)?;
     let trace_input = crate::identity_trace::input_identifiers(&source);
     let cache = source
@@ -549,9 +581,29 @@ mod memory_tests {
         let prepared = prepare(&request, &model, &account, &credentials, &mut ids).unwrap();
         let agent = prepared.headers["user-agent"].to_str().unwrap();
         assert!(agent.starts_with("codex_cli_rs/0.175.0 "));
-        assert!(agent.contains("xxgate/"));
+        assert!(!agent.contains("xxgate/"));
         assert!(!agent.contains("0.153.4"));
         assert_eq!(account.profile.installation_id, installation);
+    }
+
+    #[test]
+    fn passthrough_mode_forwards_body_without_normalization() {
+        let (mut account, credentials, model, mut ids) = fixture();
+        account.passthrough_mode = true;
+        let input = json!({
+            "model":"client-model",
+            "input":"raw text",
+            "store": true,
+            "stream": false
+        });
+        let request = crate::ingress::ResponsesIngress
+            .parse(&HeaderMap::new(), input.clone())
+            .unwrap();
+        let prepared = prepare(&request, &model, &account, &credentials, &mut ids).unwrap();
+        let encoded: Value = serde_json::from_slice(&prepared.body).unwrap();
+        assert_eq!(encoded, input);
+        assert!(prepared.headers.get("session-id").is_none());
+        assert!(prepared.headers.get("x-codex-installation-id").is_none());
     }
 
     #[test]

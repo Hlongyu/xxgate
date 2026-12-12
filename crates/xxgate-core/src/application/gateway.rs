@@ -184,7 +184,8 @@ impl Gateway {
                     "The requested model is not enabled in the gateway",
                 )
             })?;
-        self.provider.validate(&request, &model)?;
+        // Provider validation runs after account selection so account-level
+        // passthrough mode can intentionally skip normalization constraints.
         let safety_session = (!request.stateless).then(|| SessionKey {
             key_id: key.id,
             client_session_id: request.identity.session_id.clone(),
@@ -488,7 +489,9 @@ impl Gateway {
                     "The model route changed before dispatch",
                 ));
             }
-            self.provider.validate(request, &current_model)?;
+            if !account.passthrough_mode {
+                self.provider.validate(request, &current_model)?;
+            }
             e.record.account_id = Some(account.id);
             e.record.binding_id = (!request.stateless).then_some(lease.binding.id);
             e.record.binding_generation = (!request.stateless).then_some(lease.binding.generation);
@@ -1009,7 +1012,9 @@ impl Gateway {
                 "The model route changed before recovery",
             ));
         }
-        self.provider.validate(request, &current_model)?;
+        if !lease.account.passthrough_mode {
+            self.provider.validate(request, &current_model)?;
+        }
         lease.begin_recovery()?;
         e.record.upstream_status = None;
         e.record.upstream_headers_ms = None;

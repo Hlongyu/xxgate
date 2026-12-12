@@ -165,6 +165,8 @@ pub struct CreateAccount {
     #[serde(default)]
     codex_only: bool,
     #[serde(default)]
+    passthrough_mode: bool,
+    #[serde(default)]
     responses_websocket_enabled: bool,
     #[serde(default)]
     use_extra_credits: bool,
@@ -196,6 +198,7 @@ pub async fn create_account(
         access_kind: "codex_oauth".into(),
         enabled: false,
         codex_only: input.codex_only,
+        passthrough_mode: input.passthrough_mode,
         responses_websocket_enabled: input.responses_websocket_enabled,
         use_extra_credits: input.use_extra_credits,
         disable_reason: Some(DisableReason::AdminDisabled),
@@ -246,6 +249,7 @@ pub async fn create_account(
 #[serde(deny_unknown_fields)]
 pub struct AccountUpdate {
     codex_only: Option<bool>,
+    passthrough_mode: Option<bool>,
     responses_websocket_enabled: Option<bool>,
     use_extra_credits: Option<bool>,
     version: i64,
@@ -274,6 +278,9 @@ pub async fn update_account(
     }
     if let Some(codex_only) = input.codex_only {
         a.codex_only = codex_only;
+    }
+    if let Some(passthrough_mode) = input.passthrough_mode {
+        a.passthrough_mode = passthrough_mode;
     }
     if let Some(enabled) = input.responses_websocket_enabled {
         a.responses_websocket_enabled = enabled;

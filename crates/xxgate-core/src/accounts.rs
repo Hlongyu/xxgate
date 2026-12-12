@@ -6,7 +6,6 @@ use uuid::Uuid;
 /// Public Codex protocol revision supported by this gateway's adapter.
 pub const CODEX_PROTOCOL_VERSION: &str = "0.175.0";
 const LEGACY_PROFILE_VERSION: &str = "0.153.4";
-const GATEWAY_USER_AGENT: &str = concat!("xxgate/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -58,23 +57,14 @@ impl From<StoredClientProfile> for ClientProfile {
             }
             profile.codex_version = CODEX_PROTOCOL_VERSION.into();
         }
-        profile.user_agent = profile.outbound_user_agent();
         profile
     }
 }
 
 impl ClientProfile {
-    /// Protocol compatibility metadata must still identify the gateway itself.
+    /// Return the account's configured outbound User-Agent unchanged.
     pub fn outbound_user_agent(&self) -> String {
-        if self
-            .user_agent
-            .split_ascii_whitespace()
-            .any(|part| part == GATEWAY_USER_AGENT)
-        {
-            self.user_agent.clone()
-        } else {
-            format!("{} {GATEWAY_USER_AGENT}", self.user_agent)
-        }
+        self.user_agent.clone()
     }
 }
 
@@ -85,7 +75,7 @@ impl Default for ClientProfile {
             installation_id: Uuid::new_v4(),
             codex_version: CODEX_PROTOCOL_VERSION.into(),
             user_agent: format!(
-                "codex_cli_rs/{CODEX_PROTOCOL_VERSION} ({} {}; {}) unknown {GATEWAY_USER_AGENT}",
+                "codex_cli_rs/{CODEX_PROTOCOL_VERSION} ({} {}; {}) unknown",
                 os.os_type(),
                 os.version(),
                 os.architecture().unwrap_or("unknown")
@@ -106,6 +96,9 @@ pub struct Account {
     pub enabled: bool,
     #[serde(default)]
     pub codex_only: bool,
+    /// Forward the selected account request body without gateway normalization.
+    #[serde(default)]
+    pub passthrough_mode: bool,
     /// Responses always use WS when enabled; no HTTP fallback.
     #[serde(default)]
     pub responses_websocket_enabled: bool,
@@ -270,7 +263,7 @@ mod profile_tests {
                 .user_agent
                 .starts_with("codex_cli_rs/0.175.0 (Linux 6.1; x86_64) unknown")
         );
-        assert!(profile.user_agent.ends_with(GATEWAY_USER_AGENT));
+        assert!(!profile.user_agent.contains("xxgate/"));
         let reloaded: ClientProfile =
             serde_json::from_value(serde_json::to_value(&profile).unwrap()).unwrap();
         assert_eq!(reloaded.user_agent, profile.user_agent);
@@ -285,10 +278,7 @@ mod profile_tests {
                 "user_agent":"my-client/1.2","tls_backend":"native"
             }))
             .unwrap();
-            assert_eq!(
-                profile.user_agent,
-                format!("my-client/1.2 {GATEWAY_USER_AGENT}")
-            );
+            assert_eq!(profile.user_agent, "my-client/1.2");
             assert_eq!(
                 profile.codex_version,
                 if version == "0.153.4" {
@@ -302,9 +292,6 @@ mod profile_tests {
             user_agent: "custom/3".into(),
             ..ClientProfile::default()
         };
-        assert_eq!(
-            profile.outbound_user_agent(),
-            format!("custom/3 {GATEWAY_USER_AGENT}")
-        );
+        assert_eq!(profile.outbound_user_agent(), "custom/3");
     }
 }
